@@ -25,8 +25,10 @@ RUN_SEQ = [1, 2, 3, 8, 4, 7, 9]
 # Where her mouth is: (forward of centre, above the floor) in sprite pixels.
 MOUTH = {"walk": (47, 40), "run": (52, 38), "sit": (32, 62), "lie": (32, 22), "play": (45, 28),
          "lick": (32, 55), "bite": (35, 24), "pet": (40, 45), "jump": (35, 35)}
+SHAKE_LEAN = 0.15   # how far her body leans along while shaking something
 CHASE_REACH = 600   # how high she jumps for the cursor when playing, in sprite pixels
-MOUTH_POSE = {("jump", 2): (30, 55), ("jump", 3): (26, 76), ("jump", 4): (22, 84), ("jump", 5): (26, 68)}
+MOUTH_POSE = {("play", 3): (40, 28), ("bite", 1): (37, 23),
+              ("jump", 2): (30, 55), ("jump", 3): (26, 76), ("jump", 4): (22, 84), ("jump", 5): (26, 68)}
 
 
 @dataclass
@@ -75,6 +77,10 @@ class Mochi(QWidget):
         self.heads = {self.node0[p]: c for p, c in m["heads"].items()}   # pose -> centre of her head
         self._look_sheets = {self.node0[p]: QPixmap(str(FRAMES_DIR / f"look_{p}.webp")) for p in m["heads"]}
         self._look_cache: dict[tuple, QPixmap] = {}
+        self.shake_node = self.node0[m["shake"]["pose"][0]] + m["shake"]["pose"][1]
+        self.shake_mouth = m["shake"]["mouth"]              # where her mouth is in each step
+        self._shake_sheet = QPixmap(str(FRAMES_DIR / "shake.webp"))
+        self.shake: float | None = None                     # head thrown back (-1) .. forward (1)
         self.holding = False                                # cursor in her mouth
         self.looking = False                                # wants to watch the cursor
         self.gaze_on = False                                # head is turned: use the look sheets
@@ -139,6 +145,7 @@ class Mochi(QWidget):
         self._keys = self._cut(self._sheet)
         self._edges.clear()
         self._look_cache.clear()
+        self._shakes = self._cut(self._shake_sheet)
         self.setFixedSize(round(230 * s), round(170 * s))
 
     def icon_pixmap(self) -> QPixmap:
@@ -173,6 +180,8 @@ class Mochi(QWidget):
         side = 0 if self.turn > 0 else 1
         if self.gaze_on:
             return self._look_pixmap(side)
+        if self.shake is not None and not self.hops and self.node == self.shake_node:
+            return self._shakes[self.shake_step()][side]
         if not self.hops:
             return self._keys[self.node][side]
         target, dur = self.hops[0]
@@ -235,6 +244,7 @@ class Mochi(QWidget):
     def set_anim(self, name: str, fps: float = 8, seq: list[int] | None = None, loop: bool = True) -> None:
         seq = list(seq) if seq is not None else list(range(self.n_keys[name]))
         self.looking = False
+        self.shake = None
         other = name != self.anim
         if other and loop and name in ("walk", "run"):
             # start the stride at the moment that looks most like her current pose
@@ -358,6 +368,7 @@ class Mochi(QWidget):
     def start(self, gen, name: str = "") -> None:
         self.airborne = False
         self.holding = False
+        self.shake = None
         self.sway = 0.0
         self.looking = False
         self.behavior = gen
@@ -561,7 +572,7 @@ class Mochi(QWidget):
         """Leap up to height y1, stretching out on the way. aim() may adjust (x1, y1) in mid-air."""
         x0, y0 = self.x, self.y
         x1 = x0 if x1 is None else x1
-        dur = 0.4 + min(0.5, abs(y1 - y0) / 1600)
+        dur = 0.4 + min(0.8, abs(y1 - y0) / 1600)
         self.set_anim("jump", 3 / dur, [2, 3, 4], loop=False)
         t = 0.0
         while t < dur:
@@ -634,8 +645,8 @@ class Mochi(QWidget):
         return off
 
     def snatch_cursor(self):
-        """Bite the cursor, near the floor. Returns where it hangs from."""
-        self.set_anim("bite", 10, [1, 2, 3], loop=False)
+        """Grab the cursor, near the floor. Returns where it hangs from."""
+        self.set_anim("play", 8, [3])
         off = self.mouth_offset()
         start = QCursor.pos()
         k = 0.0
@@ -643,20 +654,45 @@ class Mochi(QWidget):
             if winapi.mouse_button_down():
                 raise Stop
             self.holding = True
-            k = min(1, k + self.dt / 0.35)
+            k = min(1, k + self.dt / 0.2)
             e = 1 - (1 - k) ** 3
             QCursor.setPos(round(start.x() + (self.x + off.x() - start.x()) * e),
                            round(start.y() + (self.y + off.y() - start.y()) * e))
             yield
         return off
 
-    def show_off(self, off: QPointF, seconds: float):
-        """Stand there proudly with the cursor in her mouth, then let go."""
-        self.set_anim("bite", 4, [3, 4])
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
+    def shake_step(self) -> int:
+        n = len(self.shake_mouth)
+        return round((max(-1.0, min(1.0, self.shake or 0.0)) + 1) / 2 * (n - 1))
+
+    def shake_cursor(self, off: QPointF, bursts: int = 3):
+        """Cursor between her teeth: shake it from side to side like prey, then let go."""
+        s = self.settings.scale
+        self.set_anim("play", 8, [3])
+        while self.bridging:
             self.hold_cursor(off)
             yield
+        grip = 0.0                              # eases the cursor into her teeth
+        for n in range(bursts):
+            self.emit("grr", QColor(150, 120, 100), size=10, up=30, spread=20, life=0.9)
+            swings = random.choice([2, 2.5, 3])
+            dur, t = swings / 3.6, 0.0
+            while t < dur + 0.22:               # shake, then hold still for a moment
+                t += self.dt
+                k = min(1.0, t / dur)
+                strength = math.sin(math.pi * min(1.0, k * 1.3 + 0.1)) ** 0.5 if k < 0.69 else (1 - k) / 0.31
+                self.shake = max(0.0, min(1.0, strength)) * math.sin(2 * math.pi * 3.6 * min(t, dur))
+                lean = SHAKE_LEAN * self.shake * (self.sprite_floor - self.shake_mouth[self.shake_step()][1])
+                mx, my = self.shake_mouth[self.shake_step()]
+                grip = min(1.0, grip + self.dt / 0.15)
+                goal = QPointF(self.facing * (mx - self.cell_w / 2 + lean) * s, (my - self.sprite_floor) * s)
+                off += (goal - off) * grip
+                if winapi.mouse_button_down():
+                    raise Stop
+                self.holding = True
+                QCursor.setPos(round(self.x + off.x()), round(self.y + off.y()))
+                yield
+        self.shake = None
         self.holding = False
 
     def b_play_with_cursor(self, timeout: float = 14):
@@ -683,10 +719,9 @@ class Mochi(QWidget):
                             and self.cursor_height() < 90 and abs(c.x() - self.x - self.facing * 30 * s) < 65 * s:
                         off = yield from self.snatch_cursor()
                     else:
-                        yield from self.play_once("bite", 8, [2, 3, 4])
+                        yield from self.wait(0.4)    # missed!
                 if off is not None:             # got it!
-                    yield from self.show_off(off, 1.2)
-                    yield from self.play_once("bite", 5, [5, 6])
+                    yield from self.shake_cursor(off)
                     self.emit("♪", QColor(200, 110, 150), size=18)
                     yield from self.b_sit(random.uniform(2, 4))
                     return
@@ -739,24 +774,21 @@ class Mochi(QWidget):
         target = self.x + max(-500, min(500, target - self.x))
         try:
             yield from self.move_to(target, run=True, carry=lambda: self.hold_cursor(off))
-            yield from self.show_off(off, random.uniform(1.0, 2.0))
+            yield from self.shake_cursor(off, random.randint(2, 4))
         except Stop:
             pass
         self.holding = False
-        yield from self.play_once("bite", 5, [5, 6])
+        self.shake = None
         self.emit("♪", QColor(200, 110, 150), size=18)
         yield from self.b_sit(random.uniform(2, 4))
 
     def b_steal_window(self):
-        """Run under the active window, leap up, bite its bottom corner, drop down
+        """Run to a random corner of the active window, leap up, bite it, drop down
         with it and only then carry it off the side of the screen."""
         hwnd = winapi.stealable_foreground_window()
         if not hwnd:
             return
         was_max = winapi.is_zoomed(hwnd)
-        if not winapi.prepare_for_drag(hwnd):
-            return
-        yield from self.wait(0.15)  # let a restore from maximised settle
         rect = winapi.window_rect(hwnd)
         if not rect or not winapi.is_draggable(hwnd):
             return
@@ -779,18 +811,38 @@ class Mochi(QWidget):
         w_ph, h_ph = rect[2] - rect[0], rect[3] - rect[1]
         inset = 12 * dpr
         lo, hi = self.bounds()
-        # Push it off the nearest side. She bites the trailing bottom corner and
-        # carries the window ahead of her, so it slides off-screen.
-        go_right = lx(mid[0]) > g.center().x()
-        d = 1 if go_right else -1
-        corner_x = lx(rect[0] + inset if go_right else rect[2] - inset)
-        corner_y = ly(rect[3] - inset)
-        if not (lo <= corner_x <= hi) or corner_y < scr.availableGeometry().top() + 60:
-            return  # out of reach
-
-        self.emit("!", QColor(220, 90, 60), size=22, up=30, life=0.8)
         s = self.settings.scale
         mx, mup = MOUTH_POSE[("jump", 4)]          # her mouth at the top of the jump
+        avail = scr.availableGeometry()
+        fills = was_max or (w_ph >= 0.95 * g.width() * dpr and h_ph >= 0.9 * g.height() * dpr)
+
+        def reach(right: bool, top: bool):
+            """(way to face, x, y) for biting this corner, or None if she can't get there."""
+            x = lx(rect[2] - inset if right else rect[0] + inset)
+            y = ly(rect[1] + 2 * inset if top else rect[3] - inset)
+            if fills:                              # its edges are just past those of the screen
+                x = max(g.left() + 12, min(g.left() + g.width() - 12, x))
+                y = max(g.top() + 24, y)
+                x = max(lo - mx * s, min(hi + mx * s, x))
+            y = min(y, avail.bottom() - 12)
+            if y < avail.top() + (0 if top else 60) or not avail.left() <= x <= avail.right():
+                return None
+            for face in ((-1, 1) if right else (1, -1)):
+                if lo <= x - face * mx * s <= hi:
+                    return face, x, y
+            return None
+
+        corners = [(right, top) for right in (False, True) for top in (False, True)]
+        random.shuffle(corners)
+        corner = next((c for c in corners if reach(*c)), None)
+        if corner is None:
+            return
+        d, corner_x, corner_y = reach(*corner)
+        # She carries the window ahead of her, so that it slides off-screen.
+        go_right = not corner[0]
+        grip = (px(corner_x) - rect[0], py(corner_y) - rect[1])   # where in the window her teeth are
+
+        self.emit("!", QColor(220, 90, 60), size=22, up=30, life=0.8)
         yield from self.move_to(corner_x - d * mx * s, run=True)
         self.facing = d
         self.set_anim("sit", 4, [6])               # look up at it
@@ -807,9 +859,7 @@ class Mochi(QWidget):
             if not winapi.is_draggable(hwnd):
                 raise Stop
             self.follow_mouth(off)
-            x, y = px(self.x + off.x()), py(self.y + off.y())
-            left = x - inset if go_right else x + inset - w_ph
-            winapi.move_window(hwnd, left, y + inset - h_ph)
+            winapi.move_window(hwnd, px(self.x + off.x()) - grip[0], py(self.y + off.y()) - grip[1])
 
         self.airborne = True
         try:
@@ -818,8 +868,8 @@ class Mochi(QWidget):
                 yield from self.rise(top_y, corner_x - d * mx * s)
                 self.set_anim("jump", 6, [5])      # got it! hang from the corner
             else:
-                self.set_anim("bite", 8, [2, 3], loop=False)   # low window: bite from the floor
-                off = self.mouth_offset(3)
+                self.set_anim("bite", 8, [1], loop=False)   # low window: bite from the floor
+                off = self.mouth_offset(1)
             self.emit("✦", QColor(240, 200, 80), size=16, up=10, life=0.5)
             self.stolen_windows.setdefault(int(hwnd), (rect[0], rect[1], was_max))
             if self.anim == "jump":
@@ -850,13 +900,14 @@ class Mochi(QWidget):
 
         # and off she goes, window in her mouth
         keep = 150
+        d = 1 if go_right else -1
         target_corner = (g.left() + g.width() - keep) if go_right else (g.left() + keep)
         self.emit("♪", QColor(200, 110, 150), size=18)
         try:
             yield from self.move_to(target_corner - d * MOUTH["run"][0] * s, run=True, carry=carry)
         except Stop:
             pass
-        yield from self.play_once("bite", 6, [4, 5, 6])
+        yield from self.play_once("bite", 6, [1])
         self.facing = -d
         yield from self.b_lick()
 
@@ -864,7 +915,7 @@ class Mochi(QWidget):
         for hwnd, (x, y, was_max) in list(self.stolen_windows.items()):
             if winapi.is_window(hwnd):
                 winapi.move_window(hwnd, x, y)
-                if was_max:
+                if was_max and not winapi.is_zoomed(hwnd):
                     winapi.maximize(hwnd)
         self.stolen_windows.clear()
 
@@ -1099,6 +1150,8 @@ class Mochi(QWidget):
         p.save()
         p.translate(self.width() / 2 + self.sway * self.settings.scale, self.height())
         p.scale(sx, sy)
+        if self.shake is not None and not self.hops:
+            p.shear(-SHAKE_LEAN * self.shake * self.facing, 0)     # paws stay put
         p.drawPixmap(QPointF(-pm.width() / 2, -floor), pm)
         p.restore()
         ox, oy = self.x - self.width() / 2, self.y - self.height()

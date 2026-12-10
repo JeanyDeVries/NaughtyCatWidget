@@ -134,6 +134,9 @@ def main():
         rows = [np.concatenate(cells[i:i + U], axis=1) for i in range(0, len(cells), U)]
         to_image(np.concatenate(rows)).save(OUT / f"look_{pose}.webp", quality=92, method=4)
 
+    cells, shake_mouth = rig.shake_strip(anims[rig.SHAKE_POSE[0]][rig.SHAKE_POSE[1]])
+    to_image(np.concatenate(cells, axis=1)).save(OUT / "shake.webp", quality=92, method=4)
+
     to_image(np.concatenate(keys, axis=1)).save(OUT / "keys.png")
     boxes = []
     for k in keys:
@@ -142,6 +145,7 @@ def main():
     (OUT / "manifest.json").write_text(json.dumps({
         "w": W, "h": H, "floor": FLOOR, "tweens": TWEENS, "start": start,
         "count": {n: len(anims[n]) for n in NAMES}, "boxes": boxes,
+        "shake": {"pose": rig.SHAKE_POSE, "mouth": shake_mouth},
         "look": [rig.LOOK_U, rig.LOOK_V], "heads": {p: v[0] for p, v in rig.LOOKS.items()}, "next": nxt, "dist": dist}))
     hops = [0] * 12
     for a in hubs:

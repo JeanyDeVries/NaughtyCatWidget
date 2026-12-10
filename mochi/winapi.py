@@ -28,7 +28,6 @@ user32.GetAsyncKeyState.restype = ctypes.c_short
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
-SW_RESTORE = 9
 
 # Shell / system windows Mochi must never touch.
 _FORBIDDEN_CLASSES = {
@@ -74,13 +73,6 @@ def stealable_foreground_window():
     if buf.value in _FORBIDDEN_CLASSES or user32.GetWindowTextLengthW(hwnd) == 0:
         return None
     return hwnd
-
-
-def prepare_for_drag(hwnd) -> tuple[int, int, int, int] | None:
-    """Un-maximise if needed and return the window rect to drag from."""
-    if user32.IsZoomed(hwnd):
-        user32.ShowWindow(hwnd, SW_RESTORE)
-    return window_rect(hwnd)
 
 
 def is_zoomed(hwnd) -> bool:

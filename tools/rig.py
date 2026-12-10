@@ -124,6 +124,7 @@ def roll_tweens(a, b, ia, ib, n):
 
 # ----------------------------------------------------------------- looking
 LOOK_U, LOOK_V = 11, 9            # steps left..right and up..down
+EYE = 0.8                         # size of the moving eyes compared with the drawn ones
 SS = 4                            # supersampling
 # pose: (centre of the head, height where the neck stops moving, eyes [(x, y, rx, ry)])
 LOOKS = {"sit": ((89, 57), [(86.2, 57.8, 4.5, 3.9), (101.0, 57.8, 2.9, 3.9)]),
@@ -134,7 +135,16 @@ def _eyes(img, eyes, u, v, closed):
     """Paint the eyes on the supersampled picture."""
     h, w = img.shape[:2]
     gx, gy = np.meshgrid((np.arange(w) + 0.5) / SS - 0.5, (np.arange(h) + 0.5) / SS - 0.5)
-    out = img.copy()
+    # wipe out the drawn eyes first: ours move
+    hole = np.zeros(img.shape[:2], np.uint8)
+    for x, y, rx, ry in eyes:
+        cv2.ellipse(hole, (round((x + .5) * SS), round((y + .5) * SS)),
+                    (round((rx + 0.3) * SS), round((ry + 0.3) * SS)), 0, 0, 360, 255, -1)
+    rgb = cv2.inpaint((img[..., :3] * 255).astype(np.uint8), hole, 6, cv2.INPAINT_TELEA)
+    soft = cv2.GaussianBlur((hole > 0).astype(np.float32), (0, 0), 1.5)[..., None]
+    img = np.concatenate([img[..., :3] * (1 - soft) + rgb / 255 * soft, img[..., 3:]], axis=-1)
+    eyes = [(x, y + 0.3, rx * EYE, ry * EYE) for x, y, rx, ry in eyes]
+    out = img.astype(np.float32).copy()
 
     def paint(d, colour):                      # d: signed distance-ish, <0 is inside
         m = np.clip(0.5 - d * SS / 2, 0, 1)[..., None].astype(np.float32)
@@ -145,17 +155,16 @@ def _eyes(img, eyes, u, v, closed):
 
     for i, (x, y, rx, ry) in enumerate(eyes):
         if closed:
-            paint(ell(x, y, rx + 0.4, ry + 0.4), (0.56, 0.47, 0.37) if i == 0 else (0.78, 0.71, 0.62))
             arc = np.abs(np.hypot((gx - x) / rx, (gy - (y - 0.6)) / (ry * 0.65)) - 1) * ry * 0.65 - 0.65
             paint(np.where(gy > y - 0.3, arc, 9), (0.16, 0.13, 0.10))
             continue
         paint(ell(x, y, rx, ry), (0.14, 0.15, 0.10))
-        iris = np.maximum(ell(x, y + 0.3, rx - 0.9, ry - 0.8), (y - ry * 0.62) - gy)
-        paint(iris, (0.40, 0.55, 0.40))
-        px = x + (rx - 2.4) * u + 0.15
-        py = y + 0.3 + (ry - 2.5) * 0.9 * v
-        paint(np.maximum(ell(px, py, 2.3 if i == 0 else 1.7, 2.7), ell(x, y + 0.3, rx - 0.5, ry - 0.7)), (0.05, 0.07, 0.05))
-        paint(ell(px - 0.55, py - 0.95, 0.75, 0.75), (0.95, 0.97, 0.93))
+        iris = np.maximum(ell(x, y + 0.3, rx - 0.7, ry - 0.6), (y - ry * 0.55) - gy)
+        paint(iris, (0.36, 0.50, 0.37))
+        px = x + (rx - 1.8) * u + 0.1
+        py = y + 0.3 + (ry - 1.8) * 0.9 * v
+        paint(np.maximum(ell(px, py, 1.6 if i == 0 else 1.2, 2.0), ell(x, y + 0.3, rx - 0.5, ry - 0.7)), (0.05, 0.07, 0.05))
+        paint(ell(px - 0.55, py - 0.8, 0.55, 0.55), (0.80, 0.88, 0.80))
     return out
 
 
@@ -195,3 +204,38 @@ def look(key, pose, u, v, closed=False):
 
 def look_grid(key, pose, closed):
     return [look(key, pose, u, v, closed) for v in np.linspace(-1, 1, LOOK_V) for u in np.linspace(-1, 1, LOOK_U)]
+
+
+# ------------------------------------------------- shaking something in her mouth
+SHAKE_N = 17                      # steps from one side to the other
+SHAKE_POSE = ("play", 3)
+SHAKE_HEAD, SHAKE_MOUTH = (105, 80), (110, 94)
+
+
+def shake(key, v):
+    """Head thrown to one side: v = -1 (back, over her shoulder) .. 1 (forward).
+    Returns (picture, where her mouth ends up)."""
+    (cx, cy), (h, w) = SHAKE_HEAD, key.shape[:2]
+    big = np.clip(cv2.resize(key, (w * SS, h * SS), interpolation=cv2.INTER_CUBIC), 0, 1)
+    gx, gy = np.meshgrid((np.arange(w * SS) + 0.5) / SS - 0.5, (np.arange(h * SS) + 0.5) / SS - 0.5)
+    # all of the head moves; that fades out over neck and shoulders
+    k = np.clip((37 - np.hypot(gx - cx, (gy - cy) * 1.05)) / 15, 0, 1)
+    k = k * k * (3 - 2 * k)
+    ang, mx, my = np.deg2rad(-17) * v, 5.5 * v, 1.5 * abs(v)
+    px, py = cx - 6, cy + 4
+    qx, qy = gx - mx - px, gy - my - py
+    sx = gx + (px + np.cos(ang) * qx + np.sin(ang) * qy - gx) * k
+    sy = gy + (py - np.sin(ang) * qx + np.cos(ang) * qy - gy) * k
+    # and the face swings round a bit further than the head
+    face = np.clip(1 - np.hypot((sx - cx - 2) / 18, (sy - cy - 3) / 16) ** 2, 0, 1) ** 1.2
+    sx = sx - 3.5 * v * face
+    d = np.hypot(sx - SHAKE_MOUTH[0], sy - SHAKE_MOUTH[1])
+    i, j = np.unravel_index(d.argmin(), d.shape)
+    res = cv2.remap(big, ((sx + 0.5) * SS - 0.5).astype(np.float32), ((sy + 0.5) * SS - 0.5).astype(np.float32),
+                    cv2.INTER_LINEAR)
+    return cv2.resize(res, (w, h), interpolation=cv2.INTER_AREA), (float(gx[i, j]), float(gy[i, j]))
+
+
+def shake_strip(key):
+    made = [shake(key, v) for v in np.linspace(-1, 1, SHAKE_N)]
+    return [m[0] for m in made], [[round(c, 2) for c in m[1]] for m in made]
