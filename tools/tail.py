@@ -111,5 +111,5 @@ def swing(la, sa, lb, sb, t):
         y = ps[k, 1] + along * ts[k, 1] + side * ts[k, 0]
         out = out + weight * cv2.remap(layer, x.astype(np.float32), y.astype(np.float32), cv2.INTER_LINEAR)
     al = out[..., 3:4]
-    crisp = np.clip((al - 0.5) * 1.6 + 0.5, 0, 1)
+    crisp = np.clip((al - 0.5) * 3 + 0.5, 0, 1)
     return out * np.where(al > 1e-3, crisp / np.maximum(al, 1e-3), 0) * ok[..., None]

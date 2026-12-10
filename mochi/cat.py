@@ -80,6 +80,12 @@ class Mochi(QWidget):
         self.shake_node = self.node0[m["shake"]["pose"][0]] + m["shake"]["pose"][1]
         self.shake_mouth = m["shake"]["mouth"]              # where her mouth is in each step
         self._shake_sheet = QPixmap(str(FRAMES_DIR / "shake.webp"))
+        self.wash_node = self.node0[m["wash"]["pose"][0]] + m["wash"]["pose"][1]
+        self.n_lick, self.n_wipe = m["wash"]["lick"], m["wash"]["wipe"]
+        self._wash_sheet = QPixmap(str(FRAMES_DIR / "wash.webp"))
+        self.washing = False
+        self.wash_pos = 0.0                                 # frame of the wash sheet
+        self._big = (0, QPixmap())                          # enlarged frame, for breathing
         self.shake: float | None = None                     # head thrown back (-1) .. forward (1)
         self.holding = False                                # cursor in her mouth
         self.looking = False                                # wants to watch the cursor
@@ -145,6 +151,7 @@ class Mochi(QWidget):
         self._keys = self._cut(self._sheet)
         self._edges.clear()
         self._look_cache.clear()
+        self._washes = self._cut(self._wash_sheet)
         self._shakes = self._cut(self._shake_sheet)
         self.setFixedSize(round(230 * s), round(170 * s))
 
@@ -180,6 +187,8 @@ class Mochi(QWidget):
         side = 0 if self.turn > 0 else 1
         if self.gaze_on:
             return self._look_pixmap(side)
+        if self.wash_pos and self.node == self.wash_node:
+            return self._washes[min(len(self._washes) - 1, int(self.wash_pos))][side]
         if self.shake is not None and not self.hops and self.node == self.shake_node:
             return self._shakes[self.shake_step()][side]
         if not self.hops:
@@ -244,6 +253,7 @@ class Mochi(QWidget):
     def set_anim(self, name: str, fps: float = 8, seq: list[int] | None = None, loop: bool = True) -> None:
         seq = list(seq) if seq is not None else list(range(self.n_keys[name]))
         self.looking = False
+        self.washing = False
         self.shake = None
         other = name != self.anim
         if other and loop and name in ("walk", "run"):
@@ -314,6 +324,16 @@ class Mochi(QWidget):
             self.gaze[i] += (goal[i] - self.gaze[i]) * k
         return not self.looking
 
+    def _finish_wash(self) -> bool:
+        """Interrupted while washing: put the paw down first (quickly). True = still busy."""
+        if self.washing or not self.wash_pos:
+            return False
+        end = self.n_lick if self.wash_pos < self.n_lick else self.n_lick + self.n_wipe
+        self.wash_pos += 110 * self.dt
+        if self.wash_pos >= end or self.airborne or self._dragging or self.node != self.wash_node:
+            self.wash_pos = 0.0
+        return bool(self.wash_pos)
+
     def _advance_anim(self) -> None:
         self.clock += self.dt
         step = self.dt * 12                    # a turn takes about 0.17 s
@@ -322,7 +342,7 @@ class Mochi(QWidget):
         if was != (self.turn > 0):
             self.gaze[0] = -self.gaze[0]       # mirrored now; keep looking the same way
 
-        if self._update_look():
+        if self._update_look() or self._finish_wash():
             return
         if self.hops:
             self.hop_t += self.dt
@@ -368,6 +388,7 @@ class Mochi(QWidget):
     def start(self, gen, name: str = "") -> None:
         self.airborne = False
         self.holding = False
+        self.washing = False
         self.shake = None
         self.sway = 0.0
         self.looking = False
@@ -472,12 +493,31 @@ class Mochi(QWidget):
                 pose = 0 if pose == 6 else 6
                 self.set_anim("sit", 4, [pose])
 
+    def wash(self, first: int, count: int, seconds: float):
+        """One round of the wash sheet: a lick, or a wipe over her face."""
+        t = 0.0
+        while t < seconds:
+            self.washing = True
+            self.wash_pos = first + count * t / seconds
+            t += self.dt
+            yield
+        self.wash_pos = 0.0
+
     def b_lick(self):
-        """Wash: paw up, a few calm licks, a short look around, and again."""
+        """Wash: lick her paw, wipe her face with it, lick it again, look around."""
         for _ in range(random.randint(2, 3)):
-            yield from self.play_once("lick", 3, [2] + [4, 2] * random.randint(4, 7))
-            self.set_anim("lick", 3, [0])
-            yield from self.wait(random.uniform(0.9, 1.8))
+            self.set_anim("lick", 4, [8])
+            while self.bridging:
+                yield
+            for _ in range(random.randint(2, 3)):
+                for _ in range(random.randint(3, 6)):
+                    yield from self.wash(0, self.n_lick, random.uniform(0.42, 0.56))
+                if random.random() < 0.8:
+                    yield from self.wait(random.uniform(0.05, 0.25))
+                    for _ in range(random.randint(1, 3)):
+                        yield from self.wash(self.n_lick, self.n_wipe, random.uniform(0.85, 1.1))
+            self.set_anim("lick", 4, [0])
+            yield from self.wait(random.uniform(0.9, 1.6))
         if random.random() < 0.4:
             yield from self.play_once("lick", 2, [7, 7])  # tongue out, blep
         yield from self.b_sit(random.uniform(2, 5))
@@ -1141,18 +1181,26 @@ class Mochi(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         pm = self.current_pixmap()
         # Small live touches: breathing, pushing into your hand, turning round.
-        sx, sy = max(0.2, abs(self.turn)), 1.0
+        sx, sy = max(0.45, abs(self.turn)), 1.0
         if self.anim in ("sit", "lie"):
             sy += 0.012 * math.sin(self.clock * 2 * math.pi / 3.2)
         if self.behavior_name == "petting" and self.pet_phase:
             sy += 0.015 * math.sin(self.pet_phase) * min(1.0, self.stroke / 150)
         floor = self.sprite_floor * self.settings.scale
         p.save()
-        p.translate(self.width() / 2 + self.sway * self.settings.scale, self.height())
+        p.translate(self.width() / 2 + round(self.sway * self.settings.scale), self.height())   # whole pixels: sharp
         p.scale(sx, sy)
         if self.shake is not None and not self.hops:
             p.shear(-SHAKE_LEAN * self.shake * self.facing, 0)     # paws stay put
-        p.drawPixmap(QPointF(-pm.width() / 2, -floor), pm)
+        if sy != 1.0 and sx > 0.99:
+            # stretched a hair: enlarge with hard pixels first, so it doesn't go blurry
+            if self._big[0] != pm.cacheKey():
+                self._big = (pm.cacheKey(), pm.scaled(pm.width() * 3, pm.height() * 3,
+                                                      Qt.IgnoreAspectRatio, Qt.FastTransformation))
+            big = self._big[1]
+            p.drawPixmap(QRectF(-pm.width() / 2, -floor, pm.width(), pm.height()), big, QRectF(big.rect()))
+        else:
+            p.drawPixmap(QPointF(-pm.width() / 2, -floor), pm)
         p.restore()
         ox, oy = self.x - self.width() / 2, self.y - self.height()
         for part in self.particles:

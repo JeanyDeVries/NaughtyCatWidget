@@ -36,6 +36,9 @@ def cut() -> dict[str, list[np.ndarray]]:
     clean[..., 2] = np.minimum(clean[..., 2], clean[..., 1] + 8)
     rgb = np.where(near_bg[..., None], clean, rgb)
 
+    # JPEG grain: smooth it away, but leave the lines sharp
+    rgb = cv2.bilateralFilter(rgb.astype(np.float32), 5, 22, 1.3)
+
     lab, n = nd.label(nd.binary_dilation(green < 60, iterations=2))
     objs = nd.find_objects(lab)
     cats = []
@@ -65,9 +68,11 @@ def cut() -> dict[str, list[np.ndarray]]:
             low = canvas[FLOOR - 16:]
             g = low[..., 1] - np.maximum(low[..., 0], low[..., 2])
             low *= (1 - np.clip((g - 0.05) / 0.12, 0, 1))[..., None]
-            # the sheet is grainy (JPEG); in-betweens are not. Even that out.
-            frames.append(cv2.GaussianBlur(canvas, (0, 0), 0.5))
+            frames.append(cv2.GaussianBlur(canvas, (0, 0), 0.35))
         out[name] = frames
+    for i in (1, 5):                          # green shine on the paws
+        p = out["jump"][i][72 if i == 5 else 98:]
+        p[..., 1] = np.minimum(p[..., 1], np.maximum(p[..., 0], p[..., 2]))
     out["jump"][5] = _clean_mouth(out["jump"][5], out["jump"][6])
     return out
 

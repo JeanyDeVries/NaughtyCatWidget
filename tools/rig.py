@@ -73,6 +73,10 @@ def extra_run(keys):
 # ----------------------------------------------------------------- rolling
 # outline of the head, and its landmarks: left ear tip, right ear tip, nose
 HEADS = {
+    "lie0": ([(79, 64), (82, 55), (90, 59), (95, 64), (106, 64), (113, 55), (118, 60), (118, 88), (111, 95), (98, 96), (86, 92), (79, 84)],
+             [(84, 59), (114, 60), (104, 87.5)]),
+    "lie1": ([(79, 81), (82, 72), (90, 76), (95, 81), (106, 81), (114, 72), (119, 77), (119, 105), (111, 112), (98, 113), (86, 109), (79, 101)],
+             [(84, 76.5), (116, 75.5), (105, 105)]),
     4: ([(86, 62), (87, 53), (95, 53), (104, 64), (111, 56), (123, 54), (123, 86), (116, 93), (104, 98), (93, 92), (86, 82)],
         [(92, 57), (118, 57), (110, 86)]),
     5: ([(91, 87), (102, 82), (112, 70), (118, 70), (119, 86), (124, 96), (132, 98), (128, 105), (119, 109), (112, 114), (98, 114), (91, 103)],
@@ -92,7 +96,11 @@ def roll_tweens(a, b, ia, ib, n):
     hw = a.shape[:2]
     ma, mb = (cv2.GaussianBlur(_mask(p, hw), (0, 0), 0.8)[..., None] for p in (pa, pb))
     k5 = np.ones((5, 5), np.uint8)
-    bodies = tweens(*(p * (1 - cv2.dilate(m[..., 0], k5))[..., None] for p, m in ((a, ma), (b, mb))), n)
+    keep_body = isinstance(ia, str)           # lying: the head stays on top of the body anyway
+    if keep_body:
+        bodies = tweens(a, b, n)
+    else:
+        bodies = tweens(*(p * (1 - cv2.dilate(m[..., 0], k5))[..., None] for p, m in ((a, ma), (b, mb))), n)
     la, lb = np.float32(la), np.float32(lb)
     ca, cb = la.mean(0), lb.mean(0)
 
@@ -113,12 +121,29 @@ def roll_tweens(a, b, ia, ib, n):
         # turn both heads to the same angle first, then morph one into the other
         head = tweens(place(a * ma, ca, ra, sa), place(b * mb, cb, rb, sb), n)[k - 1]
         body = bodies[k - 1]
+        if keep_body:
+            out.append(_over(body, head))
+            continue
         size = np.ones((9, 9), np.uint8)
         neck = (cv2.dilate((head[..., 3] > 0.5).astype(np.uint8), size) > 0) \
             & (cv2.dilate((body[..., 3] > 0.5).astype(np.uint8), size) > 0)
         # between head and body only, not below the chin where the paws are
         neck &= np.arange(hw[1])[None, :] < c[0] + 4
         out.append(_seal(_over(body, head), 4, neck))
+    return out
+
+
+def flop_tweens(a, b, n):
+    """Rolling onto her back: these drawings have nothing in common, so no morph.
+    She flattens as she goes over, and comes up in the other pose."""
+    h, w = a.shape[:2]
+    out = []
+    for k in range(1, n + 1):
+        t = k / (n + 1)
+        img, e = (a, t / 0.5) if t < 0.5 else (b, (1 - t) / 0.5)
+        sy, sx = 1 - 0.36 * e * e, 1 + 0.06 * e * e
+        m = np.float32([[sx, 0, 70 * (1 - sx)], [0, sy, 120 * (1 - sy)]])
+        out.append(np.clip(cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_AREA if sy < 0.9 else cv2.INTER_CUBIC), 0, 1))
     return out
 
 
@@ -239,3 +264,92 @@ def shake(key, v):
 def shake_strip(key):
     made = [shake(key, v) for v in np.linspace(-1, 1, SHAKE_N)]
     return [m[0] for m in made], [[round(c, 2) for c in m[1]] for m in made]
+
+
+# ------------------------------------------------------------------- washing
+WASH_LICK, WASH_WIPE = 20, 32      # frames: one lick; one wipe over her face
+ARM = [(82, 84), (92, 78), (99, 77.6), (106, 79), (109, 84), (106, 91), (97, 92), (92, 95), (86, 99), (82, 94)]
+ARM_ROOT, ARM_TIP = np.float32([86, 92]), np.float32([106, 84.5])
+WASH_HEAD, WASH_EYES = (92, 60), [(88.5, 62.5, 4.2, 3.6), (102.5, 62.5, 3.2, 3.6)]
+
+
+def _wash_parts(key):
+    """(cat without the raised paw, the paw) from the drawing with the paw up."""
+    hw = key.shape[:2]
+    m = cv2.GaussianBlur(_mask(ARM, hw), (0, 0), 0.5)
+    arm = key * m[..., None]
+    arm[..., 1] = np.minimum(arm[..., 1], np.maximum(arm[..., 0], arm[..., 2]))   # no green fringe
+    cut = cv2.dilate(_mask(ARM, hw), np.ones((3, 3), np.uint8))
+    cut[96:] = 0                                  # nor the other leg
+    cut[:78] = 0                                  # chin stays
+    body = key * (1 - cut)[..., None]
+    # a chest where the paw used to be
+    big = np.zeros((hw[0] * SS, hw[1] * SS, 4), np.float32)
+    chest = np.int32(np.array([(80, 80), (97.5, 76.5), (97.5, 84), (95, 91), (91.5, 101), (82, 101)]) * SS)
+    cv2.fillPoly(big, [chest], (0.97, 0.95, 0.90, 1.0))
+    edge = np.int32(np.array([(98, 77), (98, 84), (95.5, 91), (91.8, 99.5)]) * SS)
+    cv2.polylines(big, [edge], False, (0.16, 0.15, 0.14, 1.0), int(1.8 * SS), cv2.LINE_AA)
+    chest = cv2.resize(big, hw[::-1], interpolation=cv2.INTER_AREA)
+    return _over(chest, body), arm
+
+
+def _place_arm(arm, tip, fat=1.0):
+    """Stretch the paw so that it reaches `tip`."""
+    h, w = arm.shape[:2]
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    a0, a1 = ARM_TIP - ARM_ROOT, np.float32(tip) - ARM_ROOT
+    l0, l1 = np.hypot(*a0), np.hypot(*a1)
+    u0, u1 = a0 / l0, a1 / l1
+    qx, qy = gx - ARM_ROOT[0], gy - ARM_ROOT[1]
+    along, side = qx * u1[0] + qy * u1[1], -qx * u1[1] + qy * u1[0]
+    # only the stretch between elbow and paw gets longer; the paw itself keeps its shape
+    palm, k = 9.0, (l1 - 9.0) / (l0 - 9.0)
+    along = np.where(along > l1 - palm, along - l1 + l0, np.where(along > 0, along / k, along))
+    side = side / fat
+    sx = ARM_ROOT[0] + along * u0[0] - side * u0[1]
+    sy = ARM_ROOT[1] + along * u0[1] + side * u0[0]
+    return np.clip(cv2.remap(arm, sx.astype(np.float32), sy.astype(np.float32), cv2.INTER_CUBIC), 0, 1)
+
+
+def wash(body, arm, tip, roll=0.0, dx=0.0, dy=0.0, sway=0.0, closed=False, fat=1.0):
+    (cx, cy), (h, w) = WASH_HEAD, body.shape[:2]
+    big = np.clip(cv2.resize(body, (w * SS, h * SS), interpolation=cv2.INTER_CUBIC), 0, 1)
+    if closed:
+        big = _eyes(big, WASH_EYES, 0, 0, True)
+    gx, gy = np.meshgrid((np.arange(w * SS) + 0.5) / SS - 0.5, (np.arange(h * SS) + 0.5) / SS - 0.5)
+    k = np.clip((40 - np.hypot(gx - cx, gy - cy)) / 14, 0, 1) * np.clip((90 - gy) / 16, 0, 1)
+    k = k * k * (3 - 2 * k)
+    ang, px, py = np.deg2rad(roll), cx - 9, cy + 14
+    qx, qy = gx - dx - px, gy - dy - py
+    sx = gx + (px + np.cos(ang) * qx + np.sin(ang) * qy - gx) * k
+    sy = gy + (py - np.sin(ang) * qx + np.cos(ang) * qy - gy) * k
+    res = cv2.remap(big, ((sx + 0.5) * SS - 0.5).astype(np.float32), ((sy + 0.5) * SS - 0.5).astype(np.float32),
+                    cv2.INTER_LINEAR)
+    out = _over(cv2.resize(res, (w, h), interpolation=cv2.INTER_AREA), _place_arm(arm, tip, fat))
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    lean = sway * np.clip((118 - gy) / 60, 0, 1.3)       # she rocks along; her seat stays put
+    return np.clip(cv2.remap(out, (gx - lean).astype(np.float32), gy, cv2.INTER_CUBIC), 0, 1)
+
+
+def wash_frames(key):
+    body, arm = _wash_parts(key)
+    tau, out = 2 * np.pi, []
+    for i in range(WASH_LICK):                    # head strokes along the paw, paw pushes back
+        p = i / WASH_LICK
+        s, c = np.sin(tau * p), (1 - np.cos(tau * p)) / 2
+        out.append(wash(body, arm, ARM_TIP + np.float32([-1.5 * s, -1.0 * s - 1.5 * c]),
+                        roll=5 * c + 4 * s, dx=2.0 * s + 1.0 * c, dy=3.2 * c, sway=0.9 * s))
+    # wipe: paw up past her cheek to her ear and back down over eye and nose
+    path = np.float32([(106, 84.5), (110, 75), (110, 64), (106, 55), (102, 52), (99, 57), (99, 66), (101, 76)])
+    n = len(path)
+    for i in range(WASH_WIPE):
+        p = i / WASH_WIPE
+        e = p - 0.06 * np.sin(tau * p)            # lingers at the start, swipes through
+        x = e * n
+        j, f = int(x) % n, x - int(x)
+        a, b, c, d = (path[(j + o) % n] for o in (-1, 0, 1, 2))
+        tip = 0.5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f * f + (3 * b - a - 3 * c + d) * f ** 3)
+        up = (1 - np.cos(tau * p)) / 2
+        out.append(wash(body, arm, tip, roll=13 * up - 4 * np.sin(tau * p), dx=1.5 * up, dy=5.5 * up,
+                        sway=1.6 * up, closed=0.12 < p < 0.9, fat=1 + 0.12 * up))
+    return out

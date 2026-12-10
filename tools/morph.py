@@ -57,6 +57,12 @@ def _parts(a, b, t, v):
     return _warp(a, gx, gy, v, -t), _warp(b, gx, gy, v, 1 - t)
 
 
+def _sharp_parts(a, b, t, v):
+    gx, gy = _grid(*a.shape[:2])
+    return [np.clip(cv2.remap(p, gx + s * v[..., 0], gy + s * v[..., 1], cv2.INTER_CUBIC,
+                              borderMode=cv2.BORDER_CONSTANT, borderValue=0), 0, 1) for p, s in ((a, -t), (b, 1 - t))]
+
+
 def _plain_difference(a, b):
     """How badly A and B can be morphed into each other (0 = perfectly)."""
     v = field(a, b, 0.5, levels=(8, 4, 2), iters=30)
@@ -74,12 +80,12 @@ def _plain_tweens(a, b, n):
     for k in range(1, n + 1):
         t = k / (n + 1)
         v = field(a, b, t, mid.copy(), levels=(2, 1), iters=25)
-        wa, wb = _parts(a, b, t, v)
+        wa, wb = _sharp_parts(a, b, t, v)
         aa, ab = wa[..., 3:4], wb[..., 3:4]
         # Where both agree: blend. Where they don't: switch quickly, no ghosts.
         clash = np.clip(np.abs(wa - wb).max(-1, keepdims=True) * 2, 0, 1)
         clash = nd.uniform_filter(clash, (3, 3, 1))
-        w = np.clip((t - 0.5) * (1 + 2.5 * clash) + 0.5, 0, 1)
+        w = np.clip((t - 0.5) * (1.6 + 3 * clash) + 0.5, 0, 1)
         mix = (1 - w) * wa + w * wb
         al = mix[..., 3:4]
         dis = np.abs(aa - ab)
