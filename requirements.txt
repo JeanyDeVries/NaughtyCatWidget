@@ -1,0 +1,6 @@
+PySide6
+# only needed to re-cut the spritesheet (tools/build_sprites.py)
+pillow
+numpy
+scipy
+opencv-python-headless
