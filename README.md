@@ -2,6 +2,10 @@
 
 Een bureaublad-poes die op je taakbalk woont.
 
+[![Filmpje van alles wat Mochi doet](docs/mochi.webp)](docs/mochi.mp4)
+
+*Klik op het filmpje voor de scherpe versie.*
+
 ## Starten
 
 ```powershell
